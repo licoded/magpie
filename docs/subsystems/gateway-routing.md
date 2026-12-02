@@ -212,6 +212,17 @@ not an error) and keeps the thread's as it was. Title Off does not turn
 descriptions off, nor the other way round (cybercaius on Discord asked for
 the description's).
 
+A model explicitly saved for titles, descriptions or composer predictions
+can disappear after it was picked. Each side request checks that the saved
+pick is still in `provider.Served` (`codexSidePickMissing` in
+[`codex_titles.go`](../../internal/gateway/codex_titles.go)). A missing pick
+is refused locally with HTTP 400 naming the setting and model and asking
+the user to choose another model on the Agents page. The Routing and Usage
+views record that reason and status; no vendor is contacted and the saved
+setting is kept. There is no automatic switch to another model or account.
+Default, Off and disabled-model diagnostics keep their existing behavior.
+This runtime check complements validation when a new pick is saved.
+
 A model asked in another language may answer under a label in it:
 `标题：…`, `{"标题": "…"}`, `摘要：…`. The title, description and
 summary parsers (`titleJSON`, `descriptionJSON`, `summaryJSON`, and

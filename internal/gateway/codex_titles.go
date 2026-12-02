@@ -288,6 +288,30 @@ func replyCheck(ctx context.Context) func(reply string) string {
 	return f
 }
 
+// codexSidePickMissing refuses only a model explicitly picked in Settings.
+// A saved pick may have disappeared since it was chosen; do not ask it
+// forever or silently spend another model's allowance. Default and Off,
+// and the existing disabled-model diagnostics, keep their own paths.
+func (s *Server) codexSidePickMissing(w http.ResponseWriter, r *http.Request, body []byte, to, pick, what string) bool {
+	if pick == "" || pick == "off" || to != pick {
+		return false
+	}
+	if _, off := idOff(pick); off {
+		return false
+	}
+	gid, group := provider.GroupIDOf(pick)
+	if slices.ContainsFunc(provider.Served(), func(e provider.Entry) bool {
+		return e.ID == pick || group && e.Group == gid
+	}) {
+		return false
+	}
+	why := fmt.Sprintf("Codex %s model %q is no longer served by magpie. Choose another model in Codex's settings on magpie's Agents page.", what, pick)
+	s.answeredHereStatus(r, provider.Responses, body, "Missing Codex "+what+" model", why, http.StatusBadRequest, func() {
+		writeError(w, provider.Responses, http.StatusBadRequest, why)
+	})
+	return true
+}
+
 // codexTitle answers a request for a thread's title as codexTitlesTo
 // says: "off" here, with no title; a model's id by that model, its answer
 // handed back as the {"title": …} Codex asked for. Either way the call is
@@ -300,6 +324,9 @@ func (s *Server) codexTitle(w http.ResponseWriter, r *http.Request, body []byte,
 		return
 	}
 	shape := titleShapeOf(body)
+	if s.codexSidePickMissing(w, r, body, to, settings.Shared().CodexTitles, "titles") {
+		return
+	}
 	body, _ = codexInput(body, true)
 	rec := &recorder{header: http.Header{}, status: 200}
 	check := func(reply string) string {
@@ -359,6 +386,9 @@ func (s *Server) codexDescription(w http.ResponseWriter, r *http.Request, body [
 		// helper reads no {"description"} in it as none (an "empty" result,
 		// not an error) and leaves the thread's description as it was
 		s.sentNowhere(w, r, body, "Descriptions off", "Codex descriptions are off in Codex's settings on magpie's Agents page: answered with no description, sent nowhere", nil)
+		return
+	}
+	if s.codexSidePickMissing(w, r, body, to, settings.Shared().CodexDescriptions, "descriptions") {
 		return
 	}
 	s.codexShaped(w, r, body, to, "description", true, descriptionJSON, noDescription)
@@ -436,6 +466,9 @@ func (s *Server) codexPrediction(w http.ResponseWriter, r *http.Request, body []
 		}
 		s.sentNowhere(w, r, body, "Predictions off",
 			"Codex composer predictions are off in Codex's settings on magpie's Agents page: answered with no prediction, sent nowhere", out)
+		return
+	}
+	if s.codexSidePickMissing(w, r, body, to, settings.Shared().CodexPredictions, "predictions") {
 		return
 	}
 	body, _ = codexInput(body, true)
@@ -766,6 +799,11 @@ func (s *Server) sentNowhere(w http.ResponseWriter, r *http.Request, body []byte
 // answered by magpie, rejected, with why as its error, so Usage and the
 // Sessions it belongs to say what became of it.
 func (s *Server) answeredHere(r *http.Request, from provider.Protocol, body []byte, who, why string, write func()) {
+	s.answeredHereStatus(r, from, body, who, why, http.StatusOK, write)
+}
+
+// answeredHereStatus also records local errors, with their actual HTTP status.
+func (s *Server) answeredHereStatus(r *http.Request, from provider.Protocol, body []byte, who, why string, status int, write func()) {
 	start := time.Now()
 	usage.Saw(agentOf(r))
 	metadata := requestSessionMetadata(r.Header, body)
@@ -778,13 +816,13 @@ func (s *Server) answeredHere(r *http.Request, from provider.Protocol, body []by
 	write()
 	ms := time.Since(start).Milliseconds()
 	s.trace.update(tr, func(t *Route) {
-		t.Tries[0].Done, t.Tries[0].Status, t.Tries[0].Millis, t.Tries[0].Error = true, 200, ms, why
-		t.Done, t.Status, t.Error, t.Millis = true, 200, why, ms
+		t.Tries[0].Done, t.Tries[0].Status, t.Tries[0].Millis, t.Tries[0].Error = true, status, ms, why
+		t.Done, t.Status, t.Error, t.Millis = true, status, why, ms
 	})
 	s.record(Call{Route: tr.ID, Time: start, From: from, To: from, Model: model, Provider: "magpie",
-		Agent: by.agent, Via: by.via, Kind: kind, Status: 200, Millis: ms, Error: why})
+		Agent: by.agent, Via: by.via, Kind: kind, Status: status, Millis: ms, Error: why})
 	appendUsage(r, usage.Record{RouteID: tr.ID, Time: start, Agent: by.agent, Via: by.via, Provider: "magpie", Model: model, Requested: model,
-		Millis: ms, Status: 200, Rejected: true, Error: why, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header),
+		Millis: ms, Status: status, Rejected: true, Error: why, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header),
 		Kind: kind, Endpoint: r.URL.Path})
 }
 
